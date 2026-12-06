@@ -344,9 +344,15 @@
           <h2 id="devices-title">Connected devices</h2>
           <p id="devices-sub">Live from the extender</p>
         </div>
-        <button class="icon-btn" type="button" data-close="devices-drawer" aria-label="Close">
-          <svg class="icon"><use href="#i-x" /></svg>
-        </button>
+        <div class="drawer__actions">
+          <button id="devices-refresh" class="icon-btn" type="button" title="Re-read the last bridge poll"
+            aria-label="Refresh connected devices">
+            <svg class="icon"><use href="#i-refresh" /></svg>
+          </button>
+          <button class="icon-btn" type="button" data-close="devices-drawer" aria-label="Close">
+            <svg class="icon"><use href="#i-x" /></svg>
+          </button>
+        </div>
       </div>
       <div class="drawer__body">
         <div id="devices-loading" class="list-skeleton"></div>

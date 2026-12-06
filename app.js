@@ -92,6 +92,7 @@ const state = {
   rows: [],
   renewTargetId: null,
   editTargetId: null,
+  devicesTargetId: null,
   refreshTimer: null,
   tickTimer: null,
   pollTimer: null,
@@ -158,6 +159,7 @@ const historyEmpty = $('#history-empty');
 const historyLoading = $('#history-loading');
 
 const devicesDrawer = $('#devices-drawer');
+const devicesRefresh = $('#devices-refresh');
 const devicesSub = $('#devices-sub');
 const devicesList = $('#devices-list');
 const devicesEmpty = $('#devices-empty');
@@ -873,13 +875,19 @@ btnHistory.addEventListener('click', () => {
 
 /** Devices the bridge last saw on this extender's Wi-Fi / LAN. */
 async function openDevices(row) {
+  state.devicesTargetId = row.id;
+  openModal(devicesDrawer);
+  await loadDevices(row);
+}
+
+/** Re-read the snapshot the bridge stored for one extender. */
+async function loadDevices(row) {
   const label = row.device_name || 'Extender';
   devicesSub.textContent = `${label} · ${row.extender_ip || 'No IP'}`;
   devicesList.innerHTML = '';
   devicesList.classList.add('hidden');
   devicesEmpty.classList.add('hidden');
   devicesLoading.classList.remove('hidden');
-  openModal(devicesDrawer);
 
   try {
     const data = await api('clients', { id: row.id });
@@ -903,6 +911,17 @@ async function openDevices(row) {
     toast(`Could not load connected devices: ${error.message}`, 'error');
   }
 }
+
+devicesRefresh.addEventListener('click', async () => {
+  const row = rowById(state.devicesTargetId);
+  if (!row) return;
+  devicesRefresh.classList.add('is-spinning');
+  try {
+    await loadDevices(row);
+  } finally {
+    setTimeout(() => devicesRefresh.classList.remove('is-spinning'), 400);
+  }
+});
 
 function deviceMarkup(device) {
   const signal = device.signal ? `${device.signal} dBm` : '';
