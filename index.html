@@ -37,6 +37,7 @@
     <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2" y="4" width="13" height="9" rx="1.6"/><path d="M8.5 17h-3"/><path d="M6 13v4"/><rect x="16.5" y="8" width="5.5" height="12" rx="1.4"/><path d="M19 17.5h.01"/></symbol>
   </svg>
 
   <!-- ============ Login / auth ============ -->
@@ -329,6 +330,30 @@
         <p id="history-empty" class="empty empty--sm hidden">
           <span class="empty__icon"><svg class="icon"><use href="#i-history" /></svg></span>
           No renewals logged yet.
+        </p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ============ Connected devices drawer ============ -->
+  <div class="drawer" id="devices-drawer" aria-hidden="true">
+    <div class="drawer__scrim" data-close="devices-drawer"></div>
+    <aside class="drawer__panel" role="dialog" aria-modal="true" aria-labelledby="devices-title">
+      <div class="drawer__head">
+        <div>
+          <h2 id="devices-title">Connected devices</h2>
+          <p id="devices-sub">Live from the extender</p>
+        </div>
+        <button class="icon-btn" type="button" data-close="devices-drawer" aria-label="Close">
+          <svg class="icon"><use href="#i-x" /></svg>
+        </button>
+      </div>
+      <div class="drawer__body">
+        <div id="devices-loading" class="list-skeleton"></div>
+        <ul id="devices-list" class="history-list hidden"></ul>
+        <p id="devices-empty" class="empty empty--sm hidden">
+          <span class="empty__icon"><svg class="icon"><use href="#i-devices" /></svg></span>
+          No devices are connected right now.
         </p>
       </div>
     </aside>

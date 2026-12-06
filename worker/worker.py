@@ -12,7 +12,9 @@ Each cycle:
      desired_power_state -> false).
   3. Reads each plug's real power state over the LAN.
   4. Toggles the plug when it differs from `desired_power_state`.
-  5. Writes `actual_power_state` + `last_heartbeat` back in one batched call,
+  5. Reads the devices connected to each extender (Huawei ONT web UI) and
+     ships the snapshot so the PWA can list them.
+  6. Writes `actual_power_state` + `last_heartbeat` back in one batched call,
      so the PWA can show whether this bridge is online.
 
 Setup:
@@ -39,6 +41,8 @@ import requests
 from dotenv import load_dotenv
 from tapo import ApiClient
 
+from ont import OntPoller
+
 load_dotenv(Path(__file__).with_name(".env"))
 
 logging.basicConfig(
@@ -54,7 +58,7 @@ REQUESTS_HEADERS = {"Content-Type": "text/plain;charset=utf-8"}
 STATE_SETTLE_SECONDS = 1.0
 
 # Keep in sync with BACKEND_VERSION in apps-script/Code.gs.
-EXPECTED_BACKEND_VERSION = "2026-11-17"
+EXPECTED_BACKEND_VERSION = "2026-12-06"
 
 
 # --------------------------------------------------------------------------
@@ -198,10 +202,42 @@ class PlugPool:
         await (device.on() if on else device.off())
 
 
+def merge_stations(
+    stations: list[dict[str, str]], leases: dict[str, dict[str, str]]
+) -> list[dict[str, str]]:
+    """Wi-Fi stations of one unit, named/IP'd from the upstream modem's leases.
+
+    In extender (bridge) mode the unit does not lease IPs itself, and its
+    associated-device page carries only MAC/band/signal, so hostnames and
+    addresses come from the modem that runs DHCP (ONT_MAIN_IP).
+    """
+    merged: list[dict[str, str]] = []
+    for station in stations:
+        lease = leases.get(station["mac"], {})
+        merged.append(
+            {
+                "mac": station["mac"],
+                "ip": station.get("ip") or str(lease.get("ip") or ""),
+                "hostname": str(lease.get("hostname") or ""),
+                "port": str(station.get("mode") or ""),
+                "connection": f"Wi-Fi {station.get('band', '')}".strip(),
+                "signal": str(station.get("signal") or ""),
+            }
+        )
+
+    merged.sort(key=lambda client: (client["hostname"].lower(), client["ip"]))
+    return merged[:50]
+
+
 # --------------------------------------------------------------------------
 # One subscription per cycle
 # --------------------------------------------------------------------------
-async def process_subscription(plugs: PlugPool, row: dict[str, Any]) -> dict[str, Any] | None:
+async def process_subscription(
+    plugs: PlugPool,
+    ont: OntPoller,
+    row: dict[str, Any],
+    leases: dict[str, dict[str, str]],
+) -> dict[str, Any] | None:
     row_id = str(row.get("id") or "").strip()
     if not row_id:
         return None
@@ -211,6 +247,7 @@ async def process_subscription(plugs: PlugPool, row: dict[str, Any]) -> dict[str
 
     fields: dict[str, Any] = {}
     events: list[dict[str, Any]] = []
+    clients: list[dict[str, str]] | None = None
     expired_now = False
     status = str(row.get("status") or "").upper()
     desired = bool(row.get("desired_power_state"))
@@ -236,12 +273,27 @@ async def process_subscription(plugs: PlugPool, row: dict[str, Any]) -> dict[str
         fields["extender_reachable"] = extender_ok
         if not extender_ok:
             log.warning("%s: extender at %s is not reachable", device_name, extender_ip)
+        else:
+            # 3) Phones/devices currently on the extender's Wi-Fi radios.
+            try:
+                stations = await asyncio.to_thread(ont.associated_clients, extender_ip)
+                clients = merge_stations(stations, leases)
+                fields["client_count"] = len(clients)
+                fields["clients_updated_at"] = iso_now()
+            except Exception as exc:  # noqa: BLE001 - never let one unit stop the loop
+                ont.forget(extender_ip)
+                log.warning(
+                    "%s: could not read connected devices from %s (%s)",
+                    device_name,
+                    extender_ip,
+                    exc,
+                )
 
-    # 3) Keep the plug in sync with the desired state.
+    # 4) Keep the plug in sync with the desired state.
     if not ip:
         log.warning("%s has no tapo_ip configured — skipping plug control", device_name)
         fields["last_heartbeat"] = iso_now()
-        return {"id": row_id, "fields": fields, "events": events}
+        return {"id": row_id, "fields": fields, "events": events, "clients": clients}
 
     reason = "expired" if expired_now else "command"
 
@@ -289,22 +341,36 @@ async def process_subscription(plugs: PlugPool, row: dict[str, Any]) -> dict[str
         # Heartbeat proves the bridge (not necessarily the plug) is alive.
         fields["last_heartbeat"] = iso_now()
 
-    return {"id": row_id, "fields": fields, "events": events}
+    return {"id": row_id, "fields": fields, "events": events, "clients": clients}
 
 
 # --------------------------------------------------------------------------
 # Main loop
 # --------------------------------------------------------------------------
-async def run_cycle(api_url: str, worker_key: str, plugs: PlugPool) -> None:
+async def run_cycle(api_url: str, worker_key: str, plugs: PlugPool, ont: OntPoller) -> None:
     data = await call_api(api_url, worker_key, "workerPoll")
     rows = data.get("rows") or []
     log.debug("Polling %d subscription(s)", len(rows))
+
+    # One read of the modem's DHCP leases names every Wi-Fi client the
+    # extenders report by MAC only.
+    leases: dict[str, dict[str, str]] = {}
+    modem_ip = (os.getenv("ONT_MAIN_IP") or "").strip()
+    if modem_ip:
+        try:
+            leases = {
+                client["mac"]: client
+                for client in await asyncio.to_thread(ont.clients, modem_ip)
+            }
+        except Exception as exc:  # noqa: BLE001 - naming is optional, listing is not
+            ont.forget(modem_ip)
+            log.warning("Could not read leases from the main modem %s (%s)", modem_ip, exc)
 
     updates: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
     for row in rows:
         try:
-            change = await process_subscription(plugs, row)
+            change = await process_subscription(plugs, ont, row, leases)
             if change:
                 updates.append(change)
                 events.extend(change.get("events") or [])
@@ -325,6 +391,10 @@ async def main() -> None:
     worker_key = require_env("WORKER_KEY")
     api = build_api_client(require_env("TAPO_EMAIL"), require_env("TAPO_PASSWORD"))
     plugs = PlugPool(api)
+    ont = OntPoller(
+        (os.getenv("ONT_USERNAME") or "telecomadmin").strip(),
+        (os.getenv("ONT_PASSWORD") or "admintelecom").strip(),
+    )
     poll_interval = max(5, int(os.getenv("POLL_INTERVAL_SECONDS", "20")))
 
     log.info("Bridge worker started (poll interval: %ss)", poll_interval)
@@ -354,7 +424,7 @@ async def main() -> None:
         while True:
             started = time.monotonic()
             try:
-                await run_cycle(api_url, worker_key, plugs)
+                await run_cycle(api_url, worker_key, plugs, ont)
             except Exception:  # noqa: BLE001 - network/API outages are expected
                 log.exception("Cycle failed; retrying in %ss", poll_interval)
 

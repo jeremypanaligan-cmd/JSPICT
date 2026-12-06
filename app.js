@@ -21,7 +21,7 @@ const HEARTBEAT_WINDOW_MS = 2 * 60 * 1000;
 const POLL_MS = 20000;
 
 /* Must match BACKEND_VERSION in apps-script/Code.gs — bump both together. */
-const EXPECTED_BACKEND_VERSION = '2026-11-18';
+const EXPECTED_BACKEND_VERSION = '2026-12-06';
 /* Loopback helper (worker/bridge_agent.py) that can start the bridge worker. */
 const DEFAULT_AGENT_URL = 'http://127.0.0.1:8765';
 
@@ -156,6 +156,12 @@ const historyDrawer = $('#history-drawer');
 const historyList = $('#history-list');
 const historyEmpty = $('#history-empty');
 const historyLoading = $('#history-loading');
+
+const devicesDrawer = $('#devices-drawer');
+const devicesSub = $('#devices-sub');
+const devicesList = $('#devices-list');
+const devicesEmpty = $('#devices-empty');
+const devicesLoading = $('#devices-loading');
 
 const settingsModal = $('#settings-modal');
 const settingsForm = $('#settings-form');
@@ -447,6 +453,12 @@ function bridgeChip(row) {
     </span>`;
 }
 
+function devicesChipLabel(row) {
+  if (!row.clients_updated_at) return 'Devices';
+  const count = Number(row.client_count) || 0;
+  return count ? `${count} device${count === 1 ? '' : 's'}` : 'No devices';
+}
+
 function cardMarkup(row) {
   const expired = isExpiredAt(row);
   const desiredOn = Boolean(row.desired_power_state);
@@ -481,6 +493,12 @@ function cardMarkup(row) {
 
     <div class="card__chips">
       ${bridgeChip(row)}
+      ${row.extender_ip
+        ? `<button class="chip chip--btn" type="button" data-action="clients"
+             title="Devices connected to this extender">
+             <svg class="icon"><use href="#i-devices" /></svg>${devicesChipLabel(row)}
+           </button>`
+        : ''}
       ${row.plug_reachable === false
         ? `<span class="chip chip--warn" title="${escapeHtml(row.last_error || 'The bridge could not reach the plug')}">Plug unreachable</span>`
         : ''}
@@ -723,6 +741,7 @@ cardsEl.addEventListener('click', (event) => {
   if (trigger.dataset.action === 'renew') openRenewModal(row);
   if (trigger.dataset.action === 'edit') openExtenderModal(row);
   if (trigger.dataset.action === 'override') void toggleOverride(row);
+  if (trigger.dataset.action === 'clients') void openDevices(row);
 });
 
 /* ---------------------------- add / edit plug -------------------------- */
@@ -849,6 +868,56 @@ btnHistory.addEventListener('click', () => {
   openModal(historyDrawer);
   void loadHistory();
 });
+
+/* --------------------------- connected devices ------------------------- */
+
+/** Devices the bridge last saw on this extender's Wi-Fi / LAN. */
+async function openDevices(row) {
+  const label = row.device_name || 'Extender';
+  devicesSub.textContent = `${label} · ${row.extender_ip || 'No IP'}`;
+  devicesList.innerHTML = '';
+  devicesList.classList.add('hidden');
+  devicesEmpty.classList.add('hidden');
+  devicesLoading.classList.remove('hidden');
+  openModal(devicesDrawer);
+
+  try {
+    const data = await api('clients', { id: row.id });
+    const rows = (data.rows || []).filter(Boolean);
+    devicesLoading.classList.add('hidden');
+
+    const updated = data.updated_at ? `updated ${formatDateTime(data.updated_at)}` : 'not polled yet';
+    devicesSub.textContent = `${label} · ${rows.length} online · ${updated}`;
+
+    if (!rows.length) {
+      devicesEmpty.classList.remove('hidden');
+      return;
+    }
+
+    devicesList.classList.remove('hidden');
+    devicesList.innerHTML = rows.map(deviceMarkup).join('');
+  } catch (error) {
+    devicesLoading.classList.add('hidden');
+    devicesEmpty.classList.remove('hidden');
+    if (handleAuthError(error)) return;
+    toast(`Could not load connected devices: ${error.message}`, 'error');
+  }
+}
+
+function deviceMarkup(device) {
+  const signal = device.signal ? `${device.signal} dBm` : '';
+  const meta = [device.ip, String(device.mac || '').toUpperCase(), device.port, signal].filter(Boolean);
+  return `
+    <li class="history-item">
+      <div class="history-item__top">
+        <strong>${escapeHtml(device.hostname || 'Unnamed device')}</strong>
+        <span class="history-plan">${escapeHtml(device.connection || 'Network')}</span>
+      </div>
+      <div class="history-item__meta">
+        ${meta.map((item) => `<span>${escapeHtml(item)}</span>`).join('')}
+      </div>
+    </li>`;
+}
 
 /* ------------------------------ bridge agent --------------------------- */
 

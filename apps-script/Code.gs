@@ -20,7 +20,10 @@
  *   user                    username | password            (password may be "sha256:<hex>")
  *   extender_subscriptions  id | device_name | tapo_ip | subscriber_name | status |
  *                           expires_at | last_renewed_at | desired_power_state |
- *                           actual_power_state | last_heartbeat | created_at
+ *                           actual_power_state | last_heartbeat | created_at |
+ *                           extender_ip | plug_reachable | extender_reachable |
+ *                           last_error | client_count | clients_updated_at |
+ *                           clients_json (devices connected to the extender)
  *   renewal_logs            id | subscription_id | renewed_at | previous_expiry | new_expiry | amount_paid | days
  *   override_logs           id | subscription_id | at | source | from_state | to_state | actor
  *
@@ -58,7 +61,7 @@ const ALERT_REPEAT_MS = 6 * 60 * 60 * 1000;
  * footer and the bridge worker log compare against it, so a stale deployment
  * shows up immediately instead of looking like a bug.
  */
-const BACKEND_VERSION = '2026-11-18';
+const BACKEND_VERSION = '2026-12-06';
 
 const TIMEZONE = 'Asia/Manila';
 const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
@@ -116,6 +119,8 @@ function doPost(e) {
         return sendJson({ ok: true, result: monitor() });
       case 'saveSubscription':
         return sendJson(saveSubscription(body));
+      case 'clients':
+        return sendJson(connectedDevices(body));
       default:
         fail('Unknown action: ' + action, 'ERROR');
     }
@@ -311,7 +316,15 @@ function appendObject(sheetName, record) {
 const OVERRIDE_HEADERS = ['id', 'subscription_id', 'at', 'source', 'from_state', 'to_state', 'actor'];
 const EVENT_HEADERS = ['id', 'subscription_id', 'at', 'action', 'reason', 'actor', 'source'];
 const BRIDGE_HEADERS = ['id', 'last_heartbeat', 'updated_at', 'notes'];
-const SUBSCRIPTION_EXTRA_COLUMNS = ['extender_ip', 'plug_reachable', 'extender_reachable', 'last_error'];
+const SUBSCRIPTION_EXTRA_COLUMNS = [
+  'extender_ip',
+  'plug_reachable',
+  'extender_reachable',
+  'last_error',
+  'client_count',
+  'clients_updated_at',
+  'clients_json'
+];
 const LOG_EXTRA_COLUMNS = ['days', 'method', 'reference', 'received_by'];
 
 /** Create a tab (with headers) when it does not exist yet. */
@@ -429,6 +442,8 @@ function normalizeSubscription(row) {
     actual_power_state: toBool(row.actual_power_state),
     plug_reachable: optionalBool(row.plug_reachable),
     extender_reachable: optionalBool(row.extender_reachable),
+    client_count: hasValue(row.client_count) ? Number(row.client_count) : 0,
+    clients_updated_at: isoValue(row.clients_updated_at),
     last_error: String(row.last_error || '').trim(),
     last_heartbeat: isoValue(row.last_heartbeat),
     created_at: isoValue(row.created_at)
@@ -711,6 +726,17 @@ function workerApply(updates, bridge, events) {
       if (incoming.last_error !== undefined) {
         fields.last_error = String(incoming.last_error).slice(0, 200);
       }
+      if (incoming.client_count !== undefined) {
+        fields.client_count = Number(incoming.client_count) || 0;
+      }
+      if (incoming.clients_updated_at) {
+        fields.clients_updated_at = isoValue(incoming.clients_updated_at);
+      }
+      if (Object.prototype.toString.call(entry.clients) === '[object Array]') {
+        const snapshot = sanitizeClients(entry.clients);
+        fields.clients_json = JSON.stringify(snapshot);
+        fields.client_count = snapshot.length;
+      }
 
       if (Object.keys(fields).length) {
         writeFields(sheet, target.__row, headers, fields);
@@ -725,6 +751,45 @@ function workerApply(updates, bridge, events) {
   }
 
   return { ok: true, updated: updated, events: events ? events.length : 0 };
+}
+
+/** Devices connected to one extender, as last reported by the bridge. */
+function connectedDevices(body) {
+  const target = findSubscription(body.id);
+  const raw = String(target.clients_json || '').trim();
+  let rows = [];
+
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Object.prototype.toString.call(parsed) === '[object Array]') rows = parsed;
+    } catch (error) {
+      rows = [];
+    }
+  }
+
+  return {
+    ok: true,
+    id: String(target.id || '').trim(),
+    client_count: rows.length,
+    updated_at: isoValue(target.clients_updated_at),
+    rows: rows
+  };
+}
+
+/** Keep the snapshot small and predictable before it is stored. */
+function sanitizeClients(list) {
+  return list.slice(0, 50).map(function (item) {
+    const device = item || {};
+    return {
+      ip: String(device.ip || '').trim().slice(0, 40),
+      mac: String(device.mac || '').trim().toLowerCase().slice(0, 32),
+      hostname: String(device.hostname || '').trim().slice(0, 60),
+      port: String(device.port || '').trim().slice(0, 20),
+      connection: String(device.connection || '').trim().slice(0, 20),
+      signal: String(device.signal || '').trim().slice(0, 12)
+    };
+  });
 }
 
 /** Physical ON/OFF history written by the bridge (dispute evidence). */
